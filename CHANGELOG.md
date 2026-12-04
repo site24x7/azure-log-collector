@@ -7,8 +7,10 @@ Release numbers follow [SemVer](https://semver.org/) — pre-releases use
 `-alphaN`, `-betaN`, `-rcN` suffixes. The in-app updater correctly orders
 `dev < alpha < beta < rc < final` for the same core version.
 
-## [Unreleased]
+## [1.2.2] — 2026-12-04
 
+- The 1.2.2-beta1 changes: Azure Firewall records are sent with the log type of their own category,
+  and Application Gateway firewall (WAF) records take their time from `timeStamp`.
 - Removed `setup/install.sh`. Install the collector from Site24x7 (Deploy to Azure); `setup/setup.sh` remains for deploying a local checkout.
 
 ## [1.2.2-beta1] — 2026-11-24

@@ -42,6 +42,14 @@ review evidence for the matching candidate. CI continues to enforce regression,
 setup syntax, JSON and package/template VERSION pin checks. No stable release
 should be approved solely because these automated checks are green.
 
+## 1.2.2 validation (2026-12-04)
+
+Since 1.2.2-beta1 only documentation changed and `setup/install.sh` was removed; the package code is
+the beta1 code. Firewall per-category routing and the WAF `timeStamp` fallback are covered by unit tests.
+
+Not verified live: Azure Firewall and Application Gateway records end to end (no test resources were
+deployed), and an update of an existing collector to 1.2.2.
+
 ## 1.2.1 validation (2026-11-23)
 
 Verified in a test subscription:
