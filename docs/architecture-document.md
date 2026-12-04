@@ -1,7 +1,7 @@
 # Site24x7 Azure Diagnostic Logs Collection — Architecture Document
 
-**Version:** 1.1.0
-**Last Updated:** November 2026
+**Version:** 1.2.2
+**Last Updated:** December 2026
 
 ---
 
@@ -397,6 +397,9 @@ A scan is also queued when a worker starts after an installation (no scan yet), 
 │  │   │   ├─ Specific: config/logtype-configs/S247_{cat}.json           │
 │  │   │   ├─ Fallback: general config (if enabled)                      │
 │  │   │   └─ Skip container if neither found                            │
+│  │   ├─ insights-logs-azurefirewall holds every Firewall category       │
+│  │   │   (AZFW*, AzureFirewall*): each record uses the log type of      │
+│  │   │   its own "category" field (general type, else not forwarded)    │
 │  │   │                                                                  │
 │  │   ├─ FOR EACH BLOB (.json files only):                              │
 │  │   │   ├─ Resume per-blob byte offset / block position (checkpoint)  │
@@ -1352,7 +1355,7 @@ open "https://s247-diag-func-XXXXXX.azurewebsites.net/api/dashboard?code=$FUNC_K
 | `CheckUpdate/__init__.py` | HTTP Function | Check/apply updates |
 | `requirements.txt` | Config | Python dependencies |
 | `host.json` | Config | Function App runtime settings |
-| `VERSION` | Config | Current version (1.1.0) |
+| `VERSION` | Config | Current version (1.2.2) |
 
 ---
 

@@ -673,6 +673,8 @@ _process_all_regions()
 │          ├── Normalize category → config key
 │          ├── config_store.get_logtype_config() or use general config
 │          ├── If no config: blobs stay until the lifecycle rule (BLOB_RETENTION_DAYS) deletes them
+│          ├── insights-logs-azurefirewall (MULTI_CATEGORY_CONTAINERS): each record is routed by its
+│          │   own "category" (_record_router); no log type + general off → dropped, type off → skipped
 │          └── For each JSON blob:
 │              ├── Skip if already processed (checkpoint check)
 │              ├── Parse JSON → records

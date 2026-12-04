@@ -78,7 +78,7 @@ Avoid `_master`, which also grants key management.
 
 ## Quick Start
 
-For v1.2.0 deployments, the installer needs **Owner** or **Contributor plus User Access
+Since v1.2.0, the installer needs **Owner** or **Contributor plus User Access
 Administrator** to deploy resources, assign roles at the required scopes and create the custom
 role definition (`Microsoft.Authorization/roleDefinitions/write` on the hosting subscription).
 Existing collectors keep their resource-group Contributor grant until an administrator runs
@@ -91,12 +91,12 @@ One-click ARM deployment. The public template is available at a pinned Git tag; 
 
 | Version | Button / URL |
 |---|---|
-| **Stable — v1.1.3** | [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fsite24x7%2Fazure-log-collector%2Frefs%2Ftags%2Fv1.1.3%2Fsetup%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fsite24x7%2Fazure-log-collector%2Frefs%2Ftags%2Fv1.1.3%2Fsetup%2FcreateUiDefinition.json) |
+| **Stable — v1.2.2** | [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fsite24x7%2Fazure-log-collector%2Frefs%2Ftags%2Fv1.2.2%2Fsetup%2Fazuredeploy.json/createUIDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fsite24x7%2Fazure-log-collector%2Frefs%2Ftags%2Fv1.2.2%2Fsetup%2FcreateUiDefinition.json) |
 
 Raw URLs (if you prefer to paste directly into `Template spec deployment`):
 
-- **Stable v1.1.3:**
-  `https://raw.githubusercontent.com/site24x7/azure-log-collector/refs/tags/v1.1.3/setup/azuredeploy.json`
+- **Stable v1.2.2:**
+  `https://raw.githubusercontent.com/site24x7/azure-log-collector/refs/tags/v1.2.2/setup/azuredeploy.json`
 
 Pre-release versions (alpha/beta/rc) are available only by their tag, e.g.
 `https://raw.githubusercontent.com/site24x7/azure-log-collector/refs/tags/v<version>/setup/azuredeploy.json`.
