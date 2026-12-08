@@ -173,7 +173,7 @@ graph TD
 
     subgraph "External Services"
         AZURE_SDK["Azure SDK<br/>(Identity, Monitor, Storage,<br/>Resource, Web)"]
-        S247_API["Site24x7 API<br/>(6 data centers)"]
+        S247_API["Site24x7 API<br/>(11 data centers)"]
         BLOB["Azure Blob Storage<br/>(Config + Logs)"]
     end
 
@@ -1376,7 +1376,11 @@ The test workflow (`validate-function-app.yml`, which the release workflow runs 
 
 `host.json` configuration:
 - **Function timeout:** 10 minutes (`"functionTimeout": "00:10:00"`)
-- **Application Insights:** Enabled with sampling (excludes Request telemetry)
+- **Application Insights:** Enabled with sampling (excludes Request telemetry). Performance counters
+  and `Host.Aggregator` metrics are off; the `Function` category logs warnings and errors only, and
+  `Function.<name>.User` is raised to Information for the background functions and the endpoints that
+  change something (architecture document 13.3). When you add a function whose Information lines
+  matter, add it to `logLevel` — `test_host_json_log_levels` checks the names.
 - **Extension bundle:** `[4.*, 5.0.0)` — Azure Functions v4 extensions
 
 ### How Auto-Update Works
@@ -1438,7 +1442,7 @@ The current version is stored in `function-app/VERSION`.
 
 ### Site24x7 Data Centers
 
-The function app supports 6 Site24x7 data centers. The upload domain is derived from the base URL:
+The function app supports 11 Site24x7 data centers. The upload domain is derived from the base URL:
 
 | Data Center | Base URL | Upload Domain |
 |-------------|----------|---------------|
@@ -1448,6 +1452,11 @@ The function app supports 6 Site24x7 data centers. The upload domain is derived 
 | Australia | `https://www.site24x7.net.au` | `logc.site24x7.net.au` |
 | China | `https://www.site24x7.cn` | `logc.site24x7.cn` |
 | Japan | `https://www.site24x7.jp` | `logc.site24x7.jp` |
+| Canada | `https://www.site24x7.ca` | `logc.site24x7.ca` |
+| United Kingdom | `https://www.site24x7.uk` | `logc.site24x7.uk` |
+| Saudi Arabia | `https://www.site24x7.sa` | `logc.site24x7.sa` |
+| United Arab Emirates | `https://www.site24x7.ae` | `logc.site24x7.ae` |
+| Singapore | `https://www.site24x7.sg` | `logc.site24x7.sg` |
 
 The upload domain can be overridden with the `SITE24X7_UPLOAD_DOMAIN` environment variable (used for local testing with the mock server).
 

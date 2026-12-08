@@ -524,6 +524,23 @@ class TestSite24x7Client:
         client.s247_base_url = "https://www.site24x7.net.au"
         assert client._get_api_base_url() == "https://plus.site24x7.net.au"
 
+    def test_every_template_data_center_maps_to_its_own_hosts(self, client):
+        """Each data center offered at deployment uses its own plus.* and logc.* hosts."""
+        import json
+        from pathlib import Path
+        setup = Path(__file__).resolve().parents[2] / "setup"
+        template = json.loads((setup / "azuredeploy.json").read_text())
+        domains = template["parameters"]["site24x7Domain"]["allowedValues"]
+        ui = json.loads((setup / "createUiDefinition.json").read_text())
+        dropdown = next(e for step in [ui["parameters"]] for e in step.get("basics", [])
+                        if e.get("name") == "site24x7Domain")
+        assert [v["value"] for v in dropdown["constraints"]["allowedValues"]] == domains
+        assert {"site24x7.ca", "site24x7.uk", "site24x7.sa", "site24x7.ae", "site24x7.sg"} <= set(domains)
+        for domain in domains:
+            client.s247_base_url = f"https://www.{domain}"
+            assert client._get_api_base_url() == f"https://plus.{domain}"
+            assert client._get_upload_domain() == f"logc.{domain}"
+
     def test_get_api_base_url_fallback_for_local(self, client):
         """Local/unknown URLs pass through unchanged."""
         client.s247_base_url = "https://localhost:8443"

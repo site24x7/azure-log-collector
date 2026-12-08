@@ -142,7 +142,8 @@ This system automates the collection and forwarding of Azure diagnostic logs to 
             │  GET /applog/azure/               │  POST https://{uploadDomain}
             │    logtype_supported              │    /upload
             │  GET /applog/logtype              │  (gzip, X-DeviceKey,
-            │    ?logType={category}            │   X-LogType, X-StreamMode)
+            │    ?logType={category}            │   X-LogType, X-StreamMode,
+            │                                   │   X-Parsed-Logs)
             ▼                                   ▼
 ╔══════════════════════════════════════════════════════════════════════════════════╗
 ║  SITE24X7 SERVER (applogs)                                                       ║
@@ -647,7 +648,7 @@ Input: base64 sourceConfig + raw Azure log events
   ├─ 8. Gzip compress JSON array
   └─ 9. POST to https://{uploadDomain}/upload
          Headers: X-DeviceKey, X-LogType, X-StreamMode:1,
-                  Log-Size, Content-Encoding:gzip,
+                  X-Parsed-Logs:true, Log-Size, Content-Encoding:gzip,
                   User-Agent: AZURE-DiagLogs-Function
 ```
 
@@ -1032,6 +1033,8 @@ Headers:
   X-DeviceKey: {current SITE24X7_API_KEY}
   X-LogType: {logType from sourceConfig}
   X-StreamMode: 1
+  X-Parsed-Logs: true   (records are already parsed; the upload server skips parsing
+                         when it is present, and adds it itself for gzip JSON)
   Log-Size: {uncompressed byte size}
   Content-Type: application/json
   Content-Encoding: gzip
@@ -1211,12 +1214,20 @@ When OPEN: post_logs() returns False immediately (records remain for retry withi
 
 ### 13.3 Runtime Configuration (host.json)
 
+Application Insights gets warnings and errors from everything, and Information lines only from the
+background functions (AutoUpdater, BlobLogProcessor, DiagSettingsManager, ScanWorker) and the
+endpoints that change something. The endpoints Site24x7 polls (GetStatus, HealthCheck,
+GetIgnoreList, ...) log only warnings and errors, the host's per-run started/completed lines and
+per-function aggregates (`Host.Aggregator`, customMetrics) are off, and so are performance counters.
+A new function's Information lines are dropped until it is added here.
+
 ```json
 {
   "version": "2.0",
   "functionTimeout": "00:10:00",
   "logging": {
     "applicationInsights": {
+      "enablePerformanceCountersCollection": false,
       "samplingSettings": {
         "isEnabled": true,
         "excludedTypes": "Request"
@@ -1225,8 +1236,23 @@ When OPEN: post_logs() returns False immediately (records remain for retry withi
     "logLevel": {
       "default": "Warning",
       "Host.Results": "Error",
-      "Host.Aggregator": "Information",
-      "Function": "Information",
+      "Host.Aggregator": "Warning",
+      "Function": "Warning",
+      "Function.AutoUpdater.User": "Information",
+      "Function.BlobLogProcessor.User": "Information",
+      "Function.DiagSettingsManager.User": "Information",
+      "Function.ScanWorker.User": "Information",
+      "Function.CheckUpdate.User": "Information",
+      "Function.DeleteCollector.User": "Information",
+      "Function.LogCollection.User": "Information",
+      "Function.RemoveDiagSettings.User": "Information",
+      "Function.StopProcessing.User": "Information",
+      "Function.TriggerScan.User": "Information",
+      "Function.UpdateDisabledLogTypes.User": "Information",
+      "Function.UpdateEntraLogTypes.User": "Information",
+      "Function.UpdateGeneralLogType.User": "Information",
+      "Function.UpdateIgnoreList.User": "Information",
+      "Function.UpdateSettings.User": "Information",
       "Azure.Core": "Warning"
     }
   },

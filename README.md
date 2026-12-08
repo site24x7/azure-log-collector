@@ -257,7 +257,16 @@ setting. Notes:
 |----------|------|
 | Function App (Flex Consumption, 2,048 MB instances) | Billed per GB-second while functions run, plus executions; see [Azure Functions pricing](https://azure.microsoft.com/pricing/details/functions/). Grows with log volume. |
 | Storage Account (per region) | ~$0.02/GB/month |
-| **Total (typical)** | **~$5–10/month** |
+| Storage operations | Every 2 minutes the collector lists each regional account's containers and blobs and reads new log data. Listing costs $0.05 per 10,000 calls and reads $0.004 per 10,000 (Hot LRS, December 2026), whatever the region; one demo region with seven log types made about 313 list calls an hour, about $1.10 a month. Writes by the diagnostic settings are billed too ($0.05 per 10,000). |
+| Application Insights (Log Analytics workspace) | The collector's own troubleshooting logs: warnings, errors, the background functions' activity and the Functions host's health metrics; the volume grows with the number of log uploads. A test deployment making about 400 uploads an hour wrote about 1.4 MB an hour (about 1 GB a month). The first 5 GB a month per billing account are free, then $2.76/GB (December 2026 list price); a daily cap of 0.2 GB limits the worst case. |
+| Data transfer between regions | The Function App reads each region's logs from that region's storage account. Logs in the Function App's own region are free to read; logs in other regions are billed as inter-region data transfer, charged by the region the logs leave: within North America or Europe $0.02/GB, from North America or Europe to another continent $0.05/GB, within or from Asia, Oceania, the Middle East and Africa $0.08/GB, South America $0.16/GB. |
+| Data transfer to Site24x7 (internet egress) | Uploads leave Azure from the Function App's region, gzip-compressed. The first 100 GB a month are free, then from about $0.087/GB (North America, Europe) to $0.12/GB (for example Central India). |
+| **Total (typical)** | **~$5–10/month** (plus data transfer, which grows with log volume) |
+
+Diagnostic settings write to a storage account in the resource's own region, so that step has no
+data transfer cost. To keep the inter-region cost low, deploy the collector in the region where
+most of your logs are. Prices are Azure list prices (December 2026) and change over time; see
+[Bandwidth pricing](https://azure.microsoft.com/pricing/details/bandwidth/).
 
 No Event Hubs needed — storage-based polling eliminates the ~$11/region/month cost.
 

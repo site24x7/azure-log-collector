@@ -355,7 +355,7 @@ def test_application_insights_uses_the_collectors_own_workspace():
     _, nested = _nested_resources()
     ws = next(r for r in nested if r['type'] == 'Microsoft.OperationalInsights/workspaces')
     ai = next(r for r in nested if r['type'] == 'Microsoft.Insights/components')
-    assert ws['properties']['workspaceCapping']['dailyQuotaGb'] == 1
+    assert ws['properties']['workspaceCapping']['dailyQuotaGb'] == 0.2
     assert ws['properties']['retentionInDays'] == 30
     assert ai['properties']['WorkspaceResourceId'] == "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('logWorkspaceName'))]"
     assert ai['dependsOn'] == [ai['properties']['WorkspaceResourceId']]

@@ -7,6 +7,18 @@ Release numbers follow [SemVer](https://semver.org/) — pre-releases use
 `-alphaN`, `-betaN`, `-rcN` suffixes. The in-app updater correctly orders
 `dev < alpha < beta < rc < final` for the same core version.
 
+## [1.2.3-beta1] — 2026-12-08
+
+- The Canada (site24x7.ca), United Kingdom (site24x7.uk), Saudi Arabia (site24x7.sa), UAE
+  (site24x7.ae) and Singapore (site24x7.sg) data centers can be chosen at deployment. Before, the
+  template offered only US, India, EU, Australia, China and Japan.
+- Application Insights costs less: performance counters and per-function host metrics are off, the
+  endpoints Site24x7 polls log only warnings and errors, each upload is one log line, and the log
+  workspace's daily cap is 0.2 GB (new deployments). On a test deployment the volume fell from about
+  4.0 MB to 1.4 MB an hour.
+- Log uploads send `X-Parsed-Logs: true`, saying explicitly that the records are already parsed.
+  The upload server already treated gzip JSON uploads this way.
+
 ## [1.2.2] — 2026-12-04
 
 - The 1.2.2-beta1 changes: Azure Firewall records are sent with the log type of their own category,

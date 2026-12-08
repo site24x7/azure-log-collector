@@ -66,6 +66,17 @@ def test_upload_answer_other_than_200_is_a_failure():
             _send_logs_to_s247({"apiKey": "k", "logType": "t", "uploadDomain": "logc.site24x7.com"}, b"x", 1)
 
 
+def test_upload_marks_records_as_parsed():
+    response = MagicMock(status=200)
+    response.getheaders.return_value = []
+    with patch.object(site24x7_client._KEYED_OPENER, "open", return_value=response) as opened:
+        _send_logs_to_s247({"apiKey": "k", "logType": "t", "uploadDomain": "logc.site24x7.com"}, b"x", 1)
+    headers = {k.lower(): v for k, v in opened.call_args[0][0].header_items()}
+    assert headers["x-parsed-logs"] == "true"
+    assert headers["content-type"] == "application/json"
+    assert headers["content-encoding"] == "gzip"
+
+
 def test_unparseable_record_is_not_written_to_the_log(caplog):
     secret_record = {"password": "hunter2", "Time": object()}  # object() makes parsing fail
     config = {"jsonPath": [{"name": "Time", "key": "Time"}]}

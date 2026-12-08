@@ -327,6 +327,11 @@ class Site24x7Client:
         "www.site24x7.net.au": "plus.site24x7.net.au",
         "www.site24x7.cn": "plus.site24x7.cn",
         "www.site24x7.jp": "plus.site24x7.jp",
+        "www.site24x7.ca": "plus.site24x7.ca",
+        "www.site24x7.uk": "plus.site24x7.uk",
+        "www.site24x7.sa": "plus.site24x7.sa",
+        "www.site24x7.ae": "plus.site24x7.ae",
+        "www.site24x7.sg": "plus.site24x7.sg",
     }
 
     # Upload domain mapping per Site24x7 data center.
@@ -338,6 +343,11 @@ class Site24x7Client:
         "site24x7.net.au": "logc.site24x7.net.au",
         "site24x7.cn": "logc.site24x7.cn",
         "site24x7.jp": "logc.site24x7.jp",
+        "site24x7.ca": "logc.site24x7.ca",
+        "site24x7.uk": "logc.site24x7.uk",
+        "site24x7.sa": "logc.site24x7.sa",
+        "site24x7.ae": "logc.site24x7.ae",
+        "site24x7.sg": "logc.site24x7.sg",
     }
 
     def _get_upload_domain(self) -> str:
@@ -747,7 +757,7 @@ class Site24x7Client:
         try:
             # Compress and upload
             gzipped = gzip.compress(json.dumps(parsed_lines).encode())
-            _send_logs_to_s247(config, gzipped, log_size, timeout)
+            upload_id = _send_logs_to_s247(config, gzipped, log_size, timeout)
         except urllib.error.HTTPError as e:
             # The upload server answers 400, not 401, to an unknown Device Key (a
             # rotated key, a reset account, another data centre). Dropping those
@@ -777,7 +787,8 @@ class Site24x7Client:
         self.circuit_breaker.record_success()
         self.last_upload_status = "ok"
         self.last_upload_http_status = 200
-        logger.info("Uploaded %d log records to Site24x7", len(parsed_lines))
+        logger.info("Uploaded %d log records to Site24x7 (log type %s, upload %s)",
+                    len(parsed_lines), config.get("logType", ""), upload_id)
         return True
 
     # Checked once per client (one processing run): whether Site24x7 refuses this Device Key.
@@ -1111,12 +1122,16 @@ def _json_log_parser(
 
 
 def _send_logs_to_s247(config: Dict, gzipped_data: bytes, log_size: int,
-                       timeout: float = 120) -> None:
-    """POST gzipped log data to Site24x7 upload endpoint."""
+                       timeout: float = 120) -> str:
+    """POST gzipped log data to Site24x7 upload endpoint; returns the upload id."""
     header_obj = {
         "X-DeviceKey": config["apiKey"],
         "X-LogType": config["logType"],
         "X-StreamMode": "1",
+        # The records are already parsed. The upload server skips parsing when this header
+        # is present (any value); it adds it itself for gzip JSON uploads, so this only
+        # makes that explicit.
+        "X-Parsed-Logs": "true",
         "Log-Size": str(log_size),
         "Content-Type": "application/json",
         "Content-Encoding": "gzip",
@@ -1129,9 +1144,8 @@ def _send_logs_to_s247(config: Dict, gzipped_data: bytes, log_size: int,
     resp_headers = dict(response.getheaders())
     upload_id = resp_headers.get("x-uploadid", "unknown")
 
-    if response.status == 200:
-        logger.info("%s: Logs uploaded to Site24x7 successfully", upload_id)
-    else:
+    if response.status != 200:
         # Only 200 means accepted; anything else must not advance the checkpoint.
         logger.error("%s: Upload failed — status=%d", upload_id, response.status)
         raise RuntimeError(f"Site24x7 upload answered HTTP {response.status}")
+    return upload_id

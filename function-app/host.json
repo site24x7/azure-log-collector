@@ -3,6 +3,7 @@
   "functionTimeout": "00:10:00",
   "logging": {
     "applicationInsights": {
+      "enablePerformanceCountersCollection": false,
       "samplingSettings": {
         "isEnabled": true,
         "excludedTypes": "Request"
@@ -11,8 +12,23 @@
     "logLevel": {
       "default": "Warning",
       "Host.Results": "Error",
-      "Host.Aggregator": "Information",
-      "Function": "Information",
+      "Host.Aggregator": "Warning",
+      "Function": "Warning",
+      "Function.AutoUpdater.User": "Information",
+      "Function.BlobLogProcessor.User": "Information",
+      "Function.DiagSettingsManager.User": "Information",
+      "Function.ScanWorker.User": "Information",
+      "Function.CheckUpdate.User": "Information",
+      "Function.DeleteCollector.User": "Information",
+      "Function.LogCollection.User": "Information",
+      "Function.RemoveDiagSettings.User": "Information",
+      "Function.StopProcessing.User": "Information",
+      "Function.TriggerScan.User": "Information",
+      "Function.UpdateDisabledLogTypes.User": "Information",
+      "Function.UpdateEntraLogTypes.User": "Information",
+      "Function.UpdateGeneralLogType.User": "Information",
+      "Function.UpdateIgnoreList.User": "Information",
+      "Function.UpdateSettings.User": "Information",
       "Azure.Core": "Warning"
     }
   },

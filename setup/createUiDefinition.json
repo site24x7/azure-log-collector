@@ -118,6 +118,26 @@
             {
               "label": "Japan (site24x7.jp)",
               "value": "site24x7.jp"
+            },
+            {
+              "label": "Canada (site24x7.ca)",
+              "value": "site24x7.ca"
+            },
+            {
+              "label": "United Kingdom (site24x7.uk)",
+              "value": "site24x7.uk"
+            },
+            {
+              "label": "Saudi Arabia (site24x7.sa)",
+              "value": "site24x7.sa"
+            },
+            {
+              "label": "United Arab Emirates (site24x7.ae)",
+              "value": "site24x7.ae"
+            },
+            {
+              "label": "Singapore (site24x7.sg)",
+              "value": "site24x7.sg"
             }
           ],
           "required": true

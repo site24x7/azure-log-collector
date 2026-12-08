@@ -247,22 +247,29 @@ exceptions
 | project timestamp, problemId, outerMessage, innermostMessage
 ```
 
-### Function execution summary (last 24h)
+Application Insights keeps warnings and errors from every function, and Information lines only from
+the background functions and the endpoints that change something; the polled read endpoints and the
+host's started/completed lines are not logged (architecture document 13.3). The `requests` table
+stays empty for this Python Flex Consumption app.
+
+### Log processing runs (last 24h)
 ```kql
-requests
+traces
 | where timestamp > ago(24h)
-| summarize count(), avg(duration), percentile(duration, 95) by name, resultCode
-| order by count_ desc
+| where message startswith "BlobLogProcessor: Summary"
+| order by timestamp desc
+| take 50
+| project timestamp, message
 ```
 
 ### BlobLogProcessor activity (last hour)
 ```kql
 traces
-| where message contains "BlobLogProcessor"
+| where operation_Name == "BlobLogProcessor"
 | where timestamp > ago(1h)
 | order by timestamp desc
 | take 30
-| project timestamp, message
+| project timestamp, severityLevel, message
 ```
 
 ### Scan history (last 24h)

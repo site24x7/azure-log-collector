@@ -29,7 +29,7 @@ The Function App makes outbound HTTPS calls only:
 | Managed identity endpoint (local to the Function App) | Azure access tokens |
 | `api.github.com`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Update checks and update packages, only when `UPDATE_CHECK_URL` is set (the template sets it to this repository) |
 
-`<dc>` is the Site24x7 data center chosen at deployment: `com` (US), `in`, `eu`, `net.au`, `cn` or `jp`.
+`<dc>` is the Site24x7 data center chosen at deployment: `com` (US), `in`, `eu`, `net.au`, `cn`, `jp`, `ca`, `uk`, `sa`, `ae` or `sg`.
 
 **Requests that carry the Device Key** (Site24x7 API calls, registration and uploads) go over HTTPS only and refuse HTTP redirects. A redirect is reported as an error and never followed, so the key is never sent to another host. The key is never put in a URL: API calls and registration send it in a POST form body, and uploads in the `X-DeviceKey` header. Only while a Site24x7 server does not yet offer the POST form of the two log type calls (`/applog/azure/logtype_supported`, `/applog/azure/logtype`) does the collector fall back to the earlier GET form, which carries the key in the query string.
 
