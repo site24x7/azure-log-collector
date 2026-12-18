@@ -7,6 +7,39 @@ Release numbers follow [SemVer](https://semver.org/) — pre-releases use
 `-alphaN`, `-betaN`, `-rcN` suffixes. The in-app updater correctly orders
 `dev < alpha < beta < rc < final` for the same core version.
 
+## [1.2.3-beta2] — 2026-12-18
+
+Self-update hardening:
+- A release's date and pre-release flag now always come from GitHub. Before, the release's
+  `version.json` could set them, so an edited release could skip the `MIN_RELEASE_AGE_MINUTES`
+  wait and the stable channel. A `version.json` naming a version other than the release's tag is
+  refused, draft releases are refused, and a release whose date is missing or unreadable is not
+  installed.
+- The age of a release is counted from its newest change: its publication, or the upload of its
+  `version.json` or package, whichever is latest. Replacing a file of an old release therefore
+  starts the `MIN_RELEASE_AGE_MINUTES` wait again. The package must be a file of that same release.
+- For a GitHub update source the package must be a release download of that repository
+  (`https://github.com/<owner>/<repo>/releases/download/...`). GitHub's download hosts are no longer
+  accepted as a package address, only as the target of github.com's redirect. A full GitHub
+  `UPDATE_CHECK_URL` is now tied to its repository too, and a host that only ends in `github.com`
+  counts as a custom source.
+- Downloads follow only redirects within that repository's releases or to GitHub's download hosts
+  over HTTPS (for a custom source, its own host and port), at most five. Update checks follow
+  redirects only on the update source's own host. A package over 150 MB is refused.
+- The import check is not passed the collector's settings (Device Key, storage connection strings,
+  managed identity endpoint). No package is downloaded or checked while another update is already
+  in progress, and the bytes whose SHA-256 was checked are the bytes that are installed.
+- `GITHUB_TOKEN` is sent to `api.github.com` only.
+
+Changed behavior for custom update sources (`UPDATE_CHECK_URL` set to something other than
+`owner/repo`):
+- The source must be an HTTPS address.
+- A `version.json` URL on github.com is no longer accepted; use `owner/repo` or the Releases API
+  URL (`https://api.github.com/repos/<owner>/<repo>/releases/latest`).
+- A `version.json` on your own host must include `published_at` (ISO 8601 with a time zone), or
+  the release is not installed while `MIN_RELEASE_AGE_MINUTES` is above 0. The package must be on
+  the same host and port as the `version.json`.
+
 ## [1.2.3-beta1] — 2026-12-08
 
 - The Canada (site24x7.ca), United Kingdom (site24x7.uk), Saudi Arabia (site24x7.sa), UAE

@@ -564,7 +564,7 @@ Auto-update mechanism — checks remote version and installs it with Azure ARM O
 
 **Supported Update URL Formats:**
 
-1. **Direct version.json:** `{"version": "1.1.0", "package_url": "https://...", "release_notes": "..."}`
+1. **Direct version.json** on your own HTTPS host (not github.com): `{"version": "1.1.0", "package_url": "https://<same host and port>/...", "sha256": "...", "published_at": "2026-01-01T00:00:00Z", "release_notes": "..."}`. `sha256` and `published_at` (with a time zone) are required for installs; its date and pre-release flag are taken from the file, so only use a host you control
 2. **GitHub Releases API:** `https://api.github.com/repos/owner/repo/releases/latest` (expects `vX.Y.Z` tag, `s247-function-app.zip` asset)
 3. **GitHub Shorthand:** `owner/repo` (auto-expanded to GitHub API URL)
 
@@ -1399,13 +1399,13 @@ The `AutoUpdater` function (timer-triggered, 3 AM UTC daily) and `CheckUpdate` e
    - `1.0.5-alpha9` → `(1,0,5,0,1,9)`
    - `1.0.5-beta2` → `(1,0,5,0,2,2)` — greater than alpha9 despite smaller trailing digit
    - `1.0.5` → `(1,0,5,1,0,0)` — greater than any `1.0.5-*` pre-release
-5. **Age gate:** Skip releases younger than `MIN_RELEASE_AGE_MINUTES` (default 60). Protects against shipping a bad release before the author notices.
-6. **Download + validate:** `deploy_update()` downloads the zip, then `validate_zip_package()` runs:
+5. **Age gate:** Skip releases younger than `MIN_RELEASE_AGE_MINUTES` (default 60). Protects against shipping a bad release before the author notices. The date and pre-release flag come from the GitHub release, never from its `version.json` (whose `version` must equal the tag). The date used is the newest of the release's `published_at` and the `updated_at` of its `version.json` and package assets (`_release_changed_at()`), so replacing a file restarts the wait; the package must be an asset of that release; drafts are refused; and a missing or unreadable date counts as too young.
+6. **Download + validate:** `deploy_update()` refuses while another update is in progress, checks the package URL (`_package_url_trusted()`: for a GitHub source, a `https://github.com/<owner>/<repo>/releases/download/...` URL of the configured repository; for a custom source, the source's own host), downloads the zip (at most 150 MB, HTTP 200 only) following only redirects within the repository's releases or to GitHub's download hosts (`_download_package()`; custom source: its own host and port), checks the SHA-256 of the bytes it keeps in memory for staging, then `validate_zip_package()` runs:
    - `zipfile.is_zipfile()` — archive integrity
    - `ast.parse()` — every app `.py` file must be syntactically valid. **Vendored third-party packages under `.python_packages/` are skipped** — they come from PyPI and occasionally contain BOMs or other encoding quirks that `ast.parse` rejects even though Python's own loader accepts them. App code is decoded with `utf-8-sig` so a stray leading BOM is stripped before parsing.
    - `json.loads()` — every `.json` file must parse
    - Required files present: `host.json`, `VERSION`, `AutoUpdater/__init__.py`, `AutoUpdater/function.json`, `shared/updater.py`, `requirements.txt`
-7. **Import check:** `check_package_imports()` unpacks the zip and, in a separate `python -I -S` process, imports every function module and every `shared/*.py` module with only the package's `.python_packages`. Any failure refuses the deploy. The release workflow runs the same check on the built zip.
+7. **Import check:** `check_package_imports()` unpacks the zip and, in a separate `python -I -S` process, imports every function module and every `shared/*.py` module with only the package's `.python_packages`. The process gets only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `TZ` and `LD_LIBRARY_PATH` from the environment, never the app's settings (Device Key, storage connection strings, managed identity endpoint). It is not a sandbox: the process runs as the same user. Any failure refuses the deploy. The release workflow runs the same check on the built zip.
 8. **Deploy:** Only if validation passes, stage the verified zip in `s247-packages` and PUT the ARM `extensions/onedeploy` resource (`packageUri` = a 6-hour read-only link to that copy, `remoteBuild=false`) using the Function App's Managed Identity.
 9. **Update confirmation:** The new version records `confirmed_at` on its first processing run. There is no post-deploy probe from the old process and no automatic rollback. Recovery is a new release with the known-good code, or installing the previous release's package again (README, Rollback).
 

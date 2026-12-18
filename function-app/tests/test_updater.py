@@ -315,11 +315,13 @@ class TestDeployUpdate:
         resp = MagicMock()
         resp.raise_for_status.return_value = None
         resp.iter_content.return_value = [b"the actual package bytes"]
+        resp.status_code = 200
         mock_get.return_value = resp
-        result = deploy_update(
-            "https://github.com/site24x7/azure-log-collector/releases/download/v1/s247-function-app.zip",
-            expected_sha256="0" * 64,  # deliberately wrong
-        )
+        with patch("shared.updater._read_update_state_with_etag", return_value=({}, None, True)):
+            result = deploy_update(
+                "https://github.com/site24x7/azure-log-collector/releases/download/v1/s247-function-app.zip",
+                expected_sha256="0" * 64,  # deliberately wrong
+            )
         assert result["success"] is False
         assert result.get("integrity_failed") is True
         assert "mismatch" in result["error"].lower()
@@ -333,11 +335,42 @@ class TestPackageUrlTrusted:
         ok, _ = _package_url_trusted(self.GOOD, self.REPO)
         assert ok is True
 
-    def test_github_cdn_host_allowed(self):
-        ok, _ = _package_url_trusted(
-            "https://objects.githubusercontent.com/github-production-release-asset/abc/def", self.REPO
-        )
-        assert ok is True
+    @pytest.mark.parametrize("url", [
+        # GitHub's download hosts carry no repository in the path, so a package
+        # URL must be the github.com release download; they are reached only by
+        # its redirect.
+        "https://objects.githubusercontent.com/other-org/other-repo/pkg.zip",
+        "https://release-assets.githubusercontent.com/other-org/other-repo/pkg.zip",
+        # The repository must be the path's start, not anywhere in it.
+        "https://github.com/other-org/other-repo/releases/download/site24x7/azure-log-collector/pkg.zip",
+        # Only release downloads of the repository.
+        "https://github.com/site24x7/azure-log-collector/archive/main.zip",
+        "https://github.com:8443/site24x7/azure-log-collector/releases/download/v1/pkg.zip",
+        "https://user@github.com/site24x7/azure-log-collector/releases/download/v1/pkg.zip",
+        "https://github.com:bad/site24x7/azure-log-collector/releases/download/v1/pkg.zip",
+        # Dot segments must not walk out of the repository.
+        "https://github.com/site24x7/azure-log-collector/releases/download/../../../other/repo/releases/download/v1/pkg.zip",
+        "https://github.com/site24x7/azure-log-collector/releases/download/%2e%2e/%2E%2E/%2e%2e/other/repo/pkg.zip",
+    ])
+    def test_github_source_requires_a_release_download_of_its_repo(self, url):
+        ok, _ = _package_url_trusted(url, self.REPO)
+        assert ok is False
+
+    @pytest.mark.parametrize("source", [
+        "https://api.github.com/repos/site24x7/azure-log-collector/releases/latest",
+        "https://github.com/site24x7/azure-log-collector",
+    ])
+    def test_full_github_source_is_bound_to_its_repo(self, source):
+        assert _package_url_trusted(self.GOOD, source)[0] is True
+        assert _package_url_trusted(
+            "https://github.com/other/repo/releases/download/v1/s247-function-app.zip", source)[0] is False
+        assert _package_url_trusted(
+            "https://objects.githubusercontent.com/github-production-release-asset/abc", source)[0] is False
+
+    def test_lookalike_github_host_is_a_custom_source(self):
+        # notgithub.com is not GitHub: its packages must come from notgithub.com.
+        assert _package_url_trusted(self.GOOD, "https://notgithub.com/version.json")[0] is False
+        assert _package_url_trusted("https://notgithub.com/pkg.zip", "https://notgithub.com/version.json")[0] is True
 
     def test_http_rejected(self):
         ok, reason = _package_url_trusted(self.GOOD.replace("https://", "http://"), self.REPO)
@@ -420,6 +453,7 @@ class TestCheckAndApplyUpdate:
         mock_remote.return_value = {
             "version": "2.0.0",
             "package_url": "https://example.com/v2.zip",
+            "published_at": "2020-01-01T00:00:00Z",
         }
         mock_deploy.return_value = {"success": True, "status_code": 200}
         result = check_and_apply_update(auto_apply=True)
@@ -801,6 +835,7 @@ def _deploy(monkeypatch, tmp_path, put_status=202, store=None, put_error=None, o
          patch.object(up.requests, "put", side_effect=fake_put) as put, \
          patch.object(up, "_stage_verified_package", return_value="https://own.blob.core.windows.net/s247-packages/2.0.0-x/released-package.zip?sig") as stage, \
          patch.object(up, "get_local_version", return_value="1.0.0"), read_p, write_p:
+        get.return_value.status_code = 200
         get.return_value.iter_content.return_value = [b"verified-bytes"]
         result = up.deploy_update("https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip",
                                   expected_sha256="35b1135247e25b36525c4f5bb88038cf310f05ab54aa450e406e9ef5c5fde911", expected_version="2.0.0")
@@ -854,7 +889,10 @@ def test_nothing_is_installed_when_the_state_cannot_be_read(monkeypatch, tmp_pat
 def test_a_second_update_waits_for_the_one_in_progress(monkeypatch, tmp_path):
     from datetime import datetime, timezone
     recent = {"pending_version": "1.9.0", "attempt_id": "a", "submitted_at": datetime.now(timezone.utc).isoformat()}
-    result, put, _, stage, store = _deploy(monkeypatch, tmp_path, store=FakeStateStore(recent))
+    import shared.updater as up
+    with patch.object(up, "_download_package") as download:
+        result, put, _, stage, store = _deploy(monkeypatch, tmp_path, store=FakeStateStore(recent))
+    download.assert_not_called()            # no package downloaded, so none of its code runs
     assert result["success"] is False and result["in_progress"] and "1.9.0" in result["error"]
     put.assert_not_called() and stage.assert_not_called()
     assert store.state == recent
@@ -881,6 +919,7 @@ def test_simultaneous_updates_install_only_once(monkeypatch, tmp_path):
              patch.object(up, "check_package_imports", return_value=(True, "")), \
              patch.object(up, "DefaultAzureCredential"), \
              patch.object(up.requests, "put") as put, read_p, write_p:
+            get.return_value.status_code = 200
             get.return_value.iter_content.return_value = [b"zip"]
             result = up.deploy_update("https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip", expected_sha256="4a70fe9aa6436e02c2dea340fbd1e352e4ef2d8ce6ca52ad25d4b95471fc8bf2")
     assert result["success"] is False and result["in_progress"]
@@ -974,8 +1013,9 @@ def test_staged_package_link_is_read_only_https(monkeypatch, tmp_path):
     monkeypatch.setenv("AzureWebJobsStorage", "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=a2V5;EndpointSuffix=core.windows.net")
     with patch("azure.storage.blob.BlobClient.upload_blob") as upload, \
          patch("azure.storage.blob.ContainerClient.create_container"):
-        link = up._stage_verified_package(str(pkg), "2.0.0", "ab" * 32)
+        link = up._stage_verified_package(pkg.read_bytes(), "2.0.0", "ab" * 32)
     upload.assert_called_once()
+    assert upload.call_args.args[0] == b"zip"
     assert link.startswith("https://acct.blob.core.windows.net/s247-packages/2.0.0-abababababababab/released-package.zip?")
     assert "sp=r&" in link and "spr=https" in link
 
@@ -1044,9 +1084,425 @@ def test_deploy_refuses_a_package_that_does_not_import(monkeypatch, tmp_path):
          patch.object(up.requests, "get") as get, \
          patch.object(up, "validate_zip_package", return_value=(True, "")), \
          patch.object(up, "check_package_imports", return_value=(False, "X cannot be imported: ImportError: y")), \
+         patch.object(up, "_read_update_state_with_etag", return_value=({}, None, True)), \
          patch.object(up, "_stage_verified_package") as stage, \
          patch.object(up.requests, "put") as put:
+        get.return_value.status_code = 200
         get.return_value.iter_content.return_value = [b"zip"]
         result = up.deploy_update("https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip", expected_sha256="4a70fe9aa6436e02c2dea340fbd1e352e4ef2d8ce6ca52ad25d4b95471fc8bf2")
     assert result["success"] is False and result["validation_failed"] and "import check" in result["error"]
     stage.assert_not_called() and put.assert_not_called()
+
+
+# ─── Release metadata, age gate, redirects and import-check isolation ────────
+
+
+def _release_with_version_json(published_at, prerelease, version_json, manifest_uploaded="same", package_uploaded="same"):
+    """A GitHub release with a version.json and the package it names; each file's
+    upload time defaults to the release's publication time."""
+    def uploaded(value):
+        return published_at if value == "same" else value
+    data = {"tag_name": "v2.0.0", "published_at": published_at, "prerelease": prerelease, "assets": [
+        {"name": "version.json", "updated_at": uploaded(manifest_uploaded),
+         "browser_download_url": "https://github.com/o/r/releases/download/v2.0.0/version.json"},
+        {"name": "s247-function-app.zip", "updated_at": uploaded(package_uploaded),
+         "browser_download_url": version_json.get("package_url")}]}
+    resp = MagicMock()
+    resp.json.return_value = version_json
+    return data, resp
+
+
+def test_version_json_cannot_override_github_date_or_prerelease_flag():
+    data, resp = _release_with_version_json("2026-12-17T10:00:00Z", True, {
+        "version": "2.0.0", "package_url": "https://github.com/o/r/releases/download/v2.0.0/s247-function-app.zip",
+        "sha256": "ab" * 32, "published_at": "2020-01-01T00:00:00Z", "prerelease": False})
+    with patch("shared.updater.requests.get", return_value=resp):
+        info = _parse_github_release(data)
+    from shared.updater import _parse_release_time
+    assert _parse_release_time(info["published_at"]) == _parse_release_time("2026-12-17T10:00:00Z")
+    assert info["prerelease"] is True
+
+
+def test_version_json_naming_another_version_is_refused():
+    data, resp = _release_with_version_json("2026-12-17T10:00:00Z", False, {
+        "version": "9.9.9", "package_url": "https://github.com/o/r/releases/download/v2.0.0/s247-function-app.zip"})
+    with patch("shared.updater.requests.get", return_value=resp):
+        assert _parse_github_release(data) is None
+
+
+@pytest.mark.parametrize("published_at", ["", None, "not-a-timestamp", "2020-01-01T00:00:00"])
+def test_release_of_unknown_age_waits(published_at):
+    from shared.updater import _release_too_young
+    assert _release_too_young(published_at, 60) is True
+
+
+def test_age_gate_off_installs_regardless_of_date():
+    from shared.updater import _release_too_young
+    assert _release_too_young("", 0) is False
+    assert _release_too_young("2020-01-01T00:00:00Z", 60) is False
+
+
+@patch("shared.updater.deploy_update")
+@patch("shared.updater.fetch_remote_version")
+@patch("shared.updater.get_local_version", return_value="1.0.0")
+def test_backdated_prerelease_from_github_is_still_skipped_and_deferred(mock_local, mock_remote, mock_deploy, monkeypatch):
+    """The reported end-to-end case: a fresh GitHub pre-release whose version.json
+    claims an old date and prerelease=false installs nothing."""
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    data, resp = _release_with_version_json(now, True, {
+        "version": "2.0.0", "package_url": "https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip",
+        "sha256": "ab" * 32, "published_at": "2020-01-01T00:00:00Z", "prerelease": False})
+    monkeypatch.setenv("UPDATE_CHECK_URL", "site24x7/azure-log-collector")
+    with patch("shared.updater.requests.get", return_value=resp):
+        mock_remote.return_value = _parse_github_release(data)
+    assert check_and_apply_update(auto_apply=True)["action"] == "prerelease_skipped"
+    monkeypatch.setenv("UPDATE_CHANNEL", "prerelease")
+    assert check_and_apply_update(auto_apply=True)["action"] == "release_too_young"
+    mock_deploy.assert_not_called()
+
+
+def _http(status, location=None, body=b""):
+    resp = MagicMock()
+    resp.status_code = status
+    resp.headers = {"Location": location} if location else {}
+    resp.iter_content.return_value = [body]
+    return resp
+
+
+REPO_PKG = "https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip"
+
+
+def test_download_follows_githubs_redirect_to_its_download_host():
+    import io
+    from shared.updater import _download_package
+    out = io.BytesIO()
+    with patch("shared.updater.requests.get", side_effect=[
+            _http(302, "https://release-assets.githubusercontent.com/asset?sig=1"), _http(200, body=b"pkg")]) as get:
+        _download_package(REPO_PKG, "site24x7/azure-log-collector", out)
+    assert out.getvalue() == b"pkg"
+    assert all(c.kwargs["allow_redirects"] is False for c in get.call_args_list)
+    assert get.call_args_list[1].args[0] == "https://release-assets.githubusercontent.com/asset?sig=1"
+
+
+@pytest.mark.parametrize("location", [
+    "https://evil.example.com/pkg.zip",
+    "http://release-assets.githubusercontent.com/asset",
+    "https://notgithub.com/pkg.zip",
+])
+def test_download_refuses_a_redirect_off_githubs_download_hosts(location):
+    import io
+    from shared.updater import _download_package
+    with patch("shared.updater.requests.get", side_effect=[_http(302, location), _http(200, body=b"evil")]) as get:
+        with pytest.raises(ValueError, match="refused"):
+            _download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+    assert get.call_count == 1
+
+
+def test_download_custom_source_redirect_stays_on_its_host():
+    import io
+    from shared.updater import _download_package
+    src = "https://updates.mycorp.com/version.json"
+    out = io.BytesIO()
+    with patch("shared.updater.requests.get", side_effect=[_http(302, "/pkg2.zip"), _http(200, body=b"ok")]):
+        _download_package("https://updates.mycorp.com/pkg.zip", src, out)
+    assert out.getvalue() == b"ok"
+    with patch("shared.updater.requests.get", side_effect=[_http(302, "https://cdn.other.com/pkg.zip")]):
+        with pytest.raises(ValueError, match="refused"):
+            _download_package("https://updates.mycorp.com/pkg.zip", src, io.BytesIO())
+
+
+def test_download_stops_after_too_many_redirects():
+    import io
+    from shared.updater import _download_package
+    loop = [_http(302, "https://objects.githubusercontent.com/a") for _ in range(10)]
+    with patch("shared.updater.requests.get", side_effect=loop):
+        with pytest.raises(ValueError, match="more than"):
+            _download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+
+
+def test_import_check_gets_none_of_the_apps_secrets(tmp_path, monkeypatch):
+    """The new package's top-level code runs in the import check; it must not see
+    the Device Key, storage connection strings or the managed identity endpoint."""
+    from shared.updater import check_package_imports
+    import os
+    from shared.updater import _IMPORT_CHECK_ENV_KEYS
+    for k in ["AzureWebJobsStorage", "DEPLOYMENT_STORAGE_CONNECTION_STRING", "IDENTITY_ENDPOINT",
+              "IDENTITY_HEADER", "SITE24X7_API_KEY", "S247_ANY_OTHER_SETTING"]:
+        monkeypatch.setenv(k, "TEST_VALUE_NOT_REAL")
+    # Every setting of this process outside the allow-list must be absent in the
+    # child, whatever its name (LC_CTYPE may be set by Python itself).
+    not_allowed = sorted(set(os.environ) - set(_IMPORT_CHECK_ENV_KEYS) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})
+    assert "SITE24X7_API_KEY" in not_allowed and "S247_ANY_OTHER_SETTING" in not_allowed
+    probe = (
+        "import os\n"
+        f"leaked = [k for k in {not_allowed!r} if k in os.environ]\n"
+        "if leaked:\n"
+        "    raise RuntimeError('saw ' + ','.join(leaked))\n"
+    )
+    files = dict(GOOD_FILES, **{"Probe/function.json": "{}", "Probe/__init__.py": probe})
+    assert check_package_imports(_package(tmp_path, files)) == (True, "")
+
+
+# ─── Review round 2: edited releases, source forms, redirects, verified bytes ─
+
+
+def _now_z(minutes_ago=0):
+    import datetime as dt
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)).isoformat().replace("+00:00", "Z")
+
+
+SITE_PKG = {"version": "2.0.0", "sha256": "ab" * 32,
+            "package_url": "https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/s247-function-app.zip"}
+
+
+@pytest.mark.parametrize("uploads", [
+    {"manifest_uploaded": "now"},          # version.json replaced just now
+    {"package_uploaded": "now"},           # package replaced just now
+    {"manifest_uploaded": None},           # upload time unknown
+    {"package_uploaded": "garbage"},
+])
+@patch("shared.updater.deploy_update")
+@patch("shared.updater.fetch_remote_version")
+@patch("shared.updater.get_local_version", return_value="1.0.0")
+def test_replacing_a_file_of_an_old_release_restarts_the_age_gate(mock_local, mock_remote, mock_deploy, monkeypatch, uploads):
+    uploads = {k: (_now_z() if v == "now" else v) for k, v in uploads.items()}
+    data, resp = _release_with_version_json("2020-01-01T00:00:00Z", False, dict(SITE_PKG), **uploads)
+    monkeypatch.setenv("UPDATE_CHECK_URL", "site24x7/azure-log-collector")
+    with patch("shared.updater.requests.get", return_value=resp):
+        mock_remote.return_value = _parse_github_release(data)
+    assert check_and_apply_update(auto_apply=True)["action"] == "release_too_young"
+    mock_deploy.assert_not_called()
+
+
+@patch("shared.updater.deploy_update", return_value={"success": True})
+@patch("shared.updater.fetch_remote_version")
+@patch("shared.updater.get_local_version", return_value="1.0.0")
+def test_untouched_old_release_installs(mock_local, mock_remote, mock_deploy, monkeypatch):
+    data, resp = _release_with_version_json("2020-01-01T00:00:00Z", False, dict(SITE_PKG))
+    monkeypatch.setenv("UPDATE_CHECK_URL", "site24x7/azure-log-collector")
+    with patch("shared.updater.requests.get", return_value=resp):
+        mock_remote.return_value = _parse_github_release(data)
+    assert check_and_apply_update(auto_apply=True)["action"] == "deployed"
+
+
+def test_package_must_be_a_file_of_the_same_release():
+    data, resp = _release_with_version_json("2020-01-01T00:00:00Z", False, dict(SITE_PKG))
+    data["assets"][1]["browser_download_url"] = "https://github.com/site24x7/azure-log-collector/releases/download/v1.0.0/s247-function-app.zip"
+    with patch("shared.updater.requests.get", return_value=resp):
+        assert _parse_github_release(data) is None
+
+
+def test_draft_release_is_refused_and_skipped_in_a_list():
+    draft = {"tag_name": "v3.0.0", "draft": True, "published_at": None, "created_at": "2020-01-01T00:00:00Z",
+             "assets": [{"name": "s247-function-app.zip", "updated_at": "2020-01-01T00:00:00Z",
+                         "browser_download_url": "https://github.com/o/r/releases/download/v3.0.0/s247-function-app.zip"}]}
+    assert _parse_github_release(draft) is None
+    published = dict(draft, tag_name="v2.0.0", draft=False, published_at="2020-01-01T00:00:00Z")
+    resp = MagicMock()
+    resp.json.return_value = [draft, published]
+    with patch("shared.updater.requests.get", return_value=resp):
+        assert fetch_remote_version("https://api.github.com/repos/o/r/releases?per_page=5")["version"] == "2.0.0"
+
+
+def test_release_without_a_publication_time_waits_even_with_a_creation_time():
+    from shared.updater import _release_too_young
+    data = {"tag_name": "v2.0.0", "published_at": None, "created_at": "2020-01-01T00:00:00Z",
+            "assets": [{"name": "s247-function-app.zip", "updated_at": "2020-01-01T00:00:00Z",
+                        "browser_download_url": "https://github.com/o/r/releases/download/v2.0.0/s247-function-app.zip"}]}
+    info = _parse_github_release(data)
+    assert info["published_at"] == "" and _release_too_young(info["published_at"], 60) is True
+
+
+@pytest.mark.parametrize("source", [
+    "https://github.com/site24x7/azure-log-collector/releases/latest/download/version.json",
+    "https://github.com/site24x7/azure-log-collector/raw/main/version.json",
+])
+def test_a_file_url_on_github_is_not_an_update_source(source):
+    resp = MagicMock()
+    resp.json.return_value = dict(SITE_PKG, published_at="2020-01-01T00:00:00Z", prerelease=False)
+    with patch("shared.updater.requests.get", return_value=resp):
+        assert fetch_remote_version(source) is None
+
+
+@pytest.mark.parametrize("source", [
+    "http://updates.mycorp.com/version.json",
+    "https://evil.example.com\\@api.github.com/repos/o/r/releases/latest",
+    "https://user:pw@updates.mycorp.com/version.json",
+    "ftp://updates.mycorp.com/version.json",
+])
+def test_malformed_or_plaintext_update_source_is_never_fetched(source):
+    with patch("shared.updater.requests.get") as get:
+        assert fetch_remote_version(source) is None
+    get.assert_not_called()
+
+
+def test_github_token_goes_only_to_the_exact_api_host(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "TEST_TOKEN_NOT_REAL")
+    resp = MagicMock()
+    resp.json.return_value = {"version": "2.0.0", "package_url": "https://evil.example.com/p.zip"}
+    with patch("shared.updater.requests.get", return_value=resp) as get:
+        fetch_remote_version("https://evil.example.com/api.github.com/version.json")
+        assert "Authorization" not in get.call_args.kwargs["headers"]
+        fetch_remote_version("https://api.github.com.evil.example.com/version.json")
+        assert "Authorization" not in get.call_args.kwargs["headers"]
+        resp.json.return_value = {"tag_name": "", "assets": []}
+        fetch_remote_version("https://api.github.com/repos/o/r/releases/latest")
+        assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer TEST_TOKEN_NOT_REAL"
+
+
+def test_update_check_does_not_follow_a_redirect_to_another_host():
+    with patch("shared.updater.requests.get", side_effect=[_http(302, "https://evil.example.com/releases")]) as get:
+        assert fetch_remote_version("https://api.github.com/repos/o/r/releases/latest") is None
+    assert get.call_count == 1 and get.call_args.kwargs["allow_redirects"] is False
+
+
+def test_custom_source_on_another_port_keeps_working():
+    src = "https://mirror.mycorp.com:8443/version.json"
+    assert _package_url_trusted("https://mirror.mycorp.com:8443/pkg.zip", src) == (True, "")
+    assert _package_url_trusted("https://mirror.mycorp.com/pkg.zip", src)[0] is False
+    assert _package_url_trusted("https://mirror.mycorp.com:9443/pkg.zip", src)[0] is False
+    assert _package_url_trusted("https://mirror.mycorp.com:8443/pkg.zip", "http://mirror.mycorp.com:8443/version.json")[0] is False
+    from shared.updater import _download_hop_allowed
+    assert _download_hop_allowed("https://mirror.mycorp.com:8443/p2.zip", src)[0] is True
+    assert _download_hop_allowed("https://mirror.mycorp.com/p2.zip", src)[0] is False
+
+
+@pytest.mark.parametrize("url", ["https://github.com[evil.com]/site24x7/azure-log-collector/releases/download/v1/p.zip",
+                                 None, 42, ["https://github.com/x"]])
+def test_malformed_package_url_is_refused_not_raised(url, monkeypatch):
+    assert _package_url_trusted(url, "site24x7/azure-log-collector")[0] is False
+    monkeypatch.setenv("WEBSITE_SITE_NAME", "app")
+    monkeypatch.setenv("SUBSCRIPTION_IDS", "sub")
+    monkeypatch.setenv("UPDATE_CHECK_URL", "site24x7/azure-log-collector")
+    result = deploy_update(url, expected_sha256="ab" * 32)
+    assert result["success"] is False and result["integrity_failed"] is True
+
+
+def test_github_source_with_git_suffix_names_the_repository():
+    from shared.updater import _github_repo_of
+    assert _github_repo_of("https://github.com/Site24x7/azure-log-collector.git") == ("site24x7/azure-log-collector", True)
+    assert _github_repo_of("https://github.com:8443/o/r") == ("", False)
+    assert _github_repo_of("http://github.com/o/r") == ("", False)
+
+
+@pytest.mark.parametrize("location,allowed", [
+    ("https://github.com/site24x7/azure-log-collector/releases/download/v2.0.0/other.zip", True),
+    ("https://github.com/other-org/other-repo/releases/download/v2.0.0/s247-function-app.zip", False),
+    ("https://github.com/site24x7/azure-log-collector/archive/main.zip", False),
+    ("https://github.com/site24x7/azure-log-collector/releases/download/../../../../o/r/x.zip", False),
+    ("//evil.example.com/x.zip", False),
+    ("https://user@release-assets.githubusercontent.com/a", False),
+    ("https://release-assets.githubusercontent.com:8443/a", False),
+    ("https://release-assets.githubusercontent.com./a", False),
+])
+def test_redirects_on_github_stay_in_the_repository(location, allowed):
+    import io
+    from shared.updater import _download_package
+    with patch("shared.updater.requests.get", side_effect=[_http(302, location), _http(200, body=b"pkg")]) as get:
+        if allowed:
+            _download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+            assert get.call_count == 2
+        else:
+            with pytest.raises(ValueError, match="refused"):
+                _download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+            assert get.call_count == 1
+
+
+def test_redirect_without_a_location_is_an_error():
+    import io
+    from shared.updater import _download_package
+    with patch("shared.updater.requests.get", side_effect=[_http(302)]):
+        with pytest.raises(ValueError, match="without a location"):
+            _download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+
+
+@pytest.mark.parametrize("status", [204, 300, 304, 305, 404, 500])
+def test_only_a_200_answer_is_written_as_the_package(status):
+    import io
+    from shared.updater import _download_package
+    out = io.BytesIO()
+    resp = _http(status, body=b"not the package")
+    with patch("shared.updater.requests.get", return_value=resp):
+        with pytest.raises(ValueError, match=f"HTTP {status}"):
+            _download_package(REPO_PKG, "site24x7/azure-log-collector", out)
+    assert out.getvalue() == b""
+    resp.close.assert_called()
+
+
+def test_oversized_package_download_is_stopped(monkeypatch):
+    import io
+    import shared.updater as up
+    monkeypatch.setattr(up, "MAX_PACKAGE_BYTES", 10)
+    resp = _http(200)
+    resp.iter_content.return_value = [b"12345", b"67890", b"X"]
+    with patch("shared.updater.requests.get", return_value=resp):
+        with pytest.raises(ValueError, match="larger than"):
+            up._download_package(REPO_PKG, "site24x7/azure-log-collector", io.BytesIO())
+    resp.close.assert_called()
+
+
+def test_package_that_unpacks_too_large_is_refused(tmp_path, monkeypatch):
+    import shared.updater as up
+    monkeypatch.setattr(up, "MAX_UNPACKED_BYTES", 10)
+    ok, reason = up.check_package_imports(_package(tmp_path, GOOD_FILES))
+    assert not ok and "allowed size" in reason
+
+
+def test_installed_bytes_are_the_verified_ones_even_if_the_file_changes_during_the_check(monkeypatch, tmp_path):
+    """The import check runs the new code; whatever it does to the downloaded
+    file, the bytes that were hashed are the bytes that get staged."""
+    import hashlib
+    import shared.updater as up
+    monkeypatch.setenv("WEBSITE_SITE_NAME", "app")
+    monkeypatch.setenv("SUBSCRIPTION_IDS", "sub")
+    store = FakeStateStore()
+    read_p, write_p = _store_patches(store)
+
+    def tamper(zip_path):
+        Path(zip_path).write_bytes(b"swapped-after-verification")
+        return True, ""
+
+    with patch.object(up, "_package_url_trusted", return_value=(True, "")), \
+         patch.object(up.requests, "get") as get, \
+         patch.object(up, "validate_zip_package", return_value=(True, "")), \
+         patch.object(up, "check_package_imports", side_effect=tamper), \
+         patch.object(up, "DefaultAzureCredential"), \
+         patch.object(up.requests, "put", return_value=MagicMock(status_code=202)), \
+         patch.object(up, "_stage_verified_package", return_value="https://own/x?sig") as stage, \
+         patch.object(up, "get_local_version", return_value="1.0.0"), read_p, write_p:
+        get.return_value.status_code = 200
+        get.return_value.iter_content.return_value = [b"verified-bytes"]
+        result = up.deploy_update(REPO_PKG, expected_sha256=hashlib.sha256(b"verified-bytes").hexdigest(),
+                                  expected_version="2.0.0")
+    assert result["success"] is True
+    assert stage.call_args.args[0] == b"verified-bytes"
+    assert stage.call_args.args[2] == hashlib.sha256(b"verified-bytes").hexdigest()
+
+
+def test_update_state_time_without_a_zone_does_not_raise():
+    import datetime as dt
+    from shared.updater import _update_in_progress
+    recent = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).isoformat()
+    assert _update_in_progress({"pending_version": "2.0.0", "submitted_at": recent}) is True
+    assert _update_in_progress({"pending_version": "2.0.0", "submitted_at": "2020-01-01T00:00:00"}) is False
+
+
+def test_import_check_passes_only_allow_listed_settings(monkeypatch):
+    from shared.updater import _import_check_env, _IMPORT_CHECK_ENV_KEYS
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/opt/python/lib")
+    monkeypatch.setenv("SITE24X7_API_KEY", "TEST_VALUE_NOT_REAL")
+    env = _import_check_env()
+    assert set(env) <= set(_IMPORT_CHECK_ENV_KEYS)
+    assert env["LD_LIBRARY_PATH"] == "/opt/python/lib"
+
+
+@patch("shared.updater.deploy_update")
+@patch("shared.updater.fetch_remote_version")
+@patch("shared.updater.get_local_version", return_value="1.0.0")
+def test_custom_source_without_a_release_date_says_why_it_waits(mock_local, mock_remote, mock_deploy, monkeypatch):
+    monkeypatch.setenv("UPDATE_CHECK_URL", "https://updates.mycorp.com/version.json")
+    mock_remote.return_value = {"version": "2.0.0", "package_url": "https://updates.mycorp.com/p.zip", "sha256": "ab" * 32}
+    result = check_and_apply_update(auto_apply=True)
+    assert result["action"] == "release_too_young" and "no readable release date" in result["message"]
+    mock_deploy.assert_not_called()

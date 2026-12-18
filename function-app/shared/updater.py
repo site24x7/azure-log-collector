@@ -4,10 +4,11 @@ Checks a remote endpoint for newer versions and deploys updates
 automatically using the Azure Management API (OneDeploy on the Flex
 Consumption plan).
 
-Supports two URL formats for UPDATE_CHECK_URL:
+Supports these forms of UPDATE_CHECK_URL (HTTPS only):
 
-1. **Direct version.json** — a JSON file with:
-   ``{"version": "1.1.0", "package_url": "https://...", "release_notes": "..."}``
+1. **Direct version.json** on your own host (not on github.com) — a JSON file with:
+   ``{"version": "1.1.0", "package_url": "https://<same host>/...", "sha256": "...",
+   "published_at": "2026-01-01T00:00:00Z", "release_notes": "..."}``
 
 2. **GitHub Releases API** — the ``/releases/latest`` endpoint, e.g.
    ``https://api.github.com/repos/owner/repo/releases/latest``
@@ -33,7 +34,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from azure.identity import DefaultAzureCredential
@@ -119,15 +120,42 @@ def _resolve_update_url(raw_url: str) -> str:
     return raw_url
 
 
-def _parse_github_release(data: Dict) -> Optional[Dict]:
+_GITHUB_SOURCE_FORM = ("A GitHub update source must be owner/repo or a Releases API URL "
+                       "(https://api.github.com/repos/<owner>/<repo>/releases/latest), not a file or page URL")
+
+
+def _parse_release_time(value) -> Optional[datetime]:
+    """A time with a time zone, or None when it is missing or unreadable."""
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _release_changed_at(data: Dict, assets_used: List[Dict]) -> str:
+    """When the release last changed: the newest of its publication and of the
+    upload of each file the update uses. Replacing a file of an old release
+    therefore restarts the age gate. Empty when any of these times is missing
+    or unreadable, which the age gate treats as too young."""
+    times = [_parse_release_time(data.get("published_at"))]
+    times += [_parse_release_time(asset.get("updated_at")) for asset in assets_used]
+    if any(t is None for t in times):
+        return ""
+    return max(times).isoformat()
+
+
+def _parse_github_release(data: Dict, update_url: str = "") -> Optional[Dict]:
     """Extract version info from a GitHub Releases API response."""
     tag = data.get("tag_name", "")
     version = tag.lstrip("v")
     if not version:
         return None
+    if data.get("draft"):
+        logger.error("GitHub release %s is a draft; refusing the release", tag)
+        return None
 
-    assets: List[Dict] = data.get("assets", [])
-    published_at = data.get("published_at") or data.get("created_at") or ""
+    assets: List[Dict] = [a for a in data.get("assets", []) if isinstance(a, dict)]
     is_prerelease = bool(data.get("prerelease", False))
 
     # Look for version.json asset first (has explicit package_url)
@@ -135,39 +163,59 @@ def _parse_github_release(data: Dict) -> Optional[Dict]:
         if asset.get("name") == "version.json":
             try:
                 dl_url = asset.get("browser_download_url", "")
-                resp = requests.get(dl_url, timeout=30)
-                resp.raise_for_status()
-                info = resp.json()
-                info.setdefault("published_at", published_at)
-                info.setdefault("prerelease", is_prerelease)
-                return info
-            except Exception:
-                logger.debug("Could not download version.json asset — falling back to zip detection")
+                if update_url:
+                    ok, reason = _package_url_trusted(dl_url, update_url)
+                    if not ok:
+                        raise ValueError(f"version.json address refused: {reason}")
+                resp = _get_checked(dl_url, lambda u: _download_hop_allowed(u, update_url), timeout=30)
+                try:
+                    resp.raise_for_status()
+                    info = resp.json()
+                finally:
+                    resp.close()
+                if not isinstance(info, dict):
+                    raise ValueError("version.json is not an object")
+            except Exception as e:
+                logger.debug("Could not read the version.json asset (%s); falling back to zip detection",
+                             type(e).__name__)
+                break
+            # The release's own version, date and pre-release flag come from
+            # GitHub, never from the asset: an edited version.json must not be
+            # able to backdate itself past the age gate or leave the pre-release
+            # channel.
+            if str(info.get("version", "")).lstrip("v") != version:
+                logger.error("version.json of release %s names version %s; refusing the release",
+                             tag, info.get("version"))
+                return None
+            # The package must be a file of this same release, so its upload
+            # time is known and counts toward the release's age.
+            package_asset = next((a for a in assets
+                                  if a.get("browser_download_url")
+                                  and a.get("browser_download_url") == info.get("package_url")), None)
+            if package_asset is None:
+                logger.error("version.json of release %s names a package that is not a file of that release; "
+                             "refusing the release", tag)
+                return None
+            info["version"] = version
+            info["published_at"] = _release_changed_at(data, [asset, package_asset])
+            info["prerelease"] = is_prerelease
+            return info
 
     # Fall back to finding the zip asset directly
-    zip_url = None
-    for asset in assets:
-        name = asset.get("name", "")
-        if name.endswith(".zip") and "function-app" in name.lower():
-            zip_url = asset.get("browser_download_url")
-            break
-
-    if not zip_url:
+    zip_asset = next((a for a in assets
+                      if a.get("name", "").endswith(".zip") and "function-app" in a.get("name", "").lower()), None)
+    if zip_asset is None:
         # Accept any .zip asset
-        for asset in assets:
-            if asset.get("name", "").endswith(".zip"):
-                zip_url = asset.get("browser_download_url")
-                break
-
-    if not zip_url:
+        zip_asset = next((a for a in assets if a.get("name", "").endswith(".zip")), None)
+    if zip_asset is None or not zip_asset.get("browser_download_url"):
         logger.error("GitHub release %s has no zip asset", tag)
         return None
 
     return {
         "version": version,
-        "package_url": zip_url,
+        "package_url": zip_asset["browser_download_url"],
         "release_notes": data.get("body", ""),
-        "published_at": published_at,
+        "published_at": _release_changed_at(data, [zip_asset]),
         "prerelease": is_prerelease,
     }
 
@@ -179,31 +227,53 @@ def fetch_remote_version(update_url: str) -> Optional[Dict]:
     Returns dict with ``version``, ``package_url``, ``release_notes`` or None.
     """
     resolved_url = _resolve_update_url(update_url)
+    ok, reason = _source_url_ok(resolved_url)
+    if not ok:
+        logger.error("Update source refused: %s", reason)
+        return None
+    # A file inside a GitHub repository or release is not accepted as the update
+    # source: its date and pre-release flag would come from the file itself.
+    # GitHub sources go through the Releases API.
+    if _github_repo_of((update_url or "").strip())[1] and urlparse(resolved_url).hostname != "api.github.com":
+        logger.error(_GITHUB_SOURCE_FORM)
+        return None
 
     try:
         headers = {"Accept": "application/json"}
-        # Add GitHub API header if it's a GitHub URL
-        if "api.github.com" in resolved_url:
+        # The GitHub token goes to api.github.com only (exact host, over HTTPS).
+        if (urlparse(resolved_url).hostname or "").lower() == "api.github.com":
             headers["Accept"] = "application/vnd.github+json"
             gh_token = os.environ.get("GITHUB_TOKEN", "")
             if gh_token:
                 headers["Authorization"] = f"Bearer {gh_token}"
 
-        resp = requests.get(resolved_url, timeout=30, headers=headers)
-        resp.raise_for_status()
-        data = resp.json()
+        # Redirects are followed only within the update source's own origin.
+        resp = _get_checked(resolved_url, lambda u: _same_origin(u, resolved_url), timeout=30, headers=headers)
+        try:
+            resp.raise_for_status()
+            data = resp.json()
+        finally:
+            resp.close()
 
         # /releases returns a list. We take the most recent — GitHub sorts DESC.
         # On the prerelease channel this naturally picks up alphas/betas.
         if isinstance(data, list):
+            data = [r for r in data if isinstance(r, dict) and not r.get("draft")]
             if not data:
                 logger.error("Releases list from %s is empty", resolved_url)
                 return None
             data = data[0]
+        if not isinstance(data, dict):
+            logger.error("Update source %s did not return a JSON object", resolved_url)
+            return None
 
         # Detect GitHub Releases API response (has tag_name field)
         if "tag_name" in data:
-            return _parse_github_release(data)
+            return _parse_github_release(data, update_url)
+
+        if _github_repo_of((update_url or "").strip())[1]:
+            logger.error(_GITHUB_SOURCE_FORM)   # an api.github.com URL that is not a release
+            return None
 
         # Direct version.json format
         if "version" not in data or "package_url" not in data:
@@ -223,14 +293,19 @@ def is_update_available(local_version: str, remote_version: str) -> bool:
 
 # ─── Supply-chain integrity (authenticity of the downloaded package) ─────────
 
-# Hosts that legitimately serve GitHub release assets. github.com issues the
-# browser_download_url; it 302-redirects to the *.githubusercontent.com CDN.
-_GITHUB_RELEASE_HOSTS = frozenset({
-    "github.com",
-    "www.github.com",
+# A GitHub package URL must be a release download of the update repository on
+# github.com; github.com then redirects it to GitHub's download hosts, and only
+# those redirects are followed.
+_GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
+_GITHUB_API_HOSTS = _GITHUB_HOSTS | {"api.github.com"}
+_GITHUB_DOWNLOAD_HOSTS = _GITHUB_HOSTS | {
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
-})
+}
+_MAX_PACKAGE_REDIRECTS = 5
+# A release package is about 20 MB; anything far larger is refused unread.
+MAX_PACKAGE_BYTES = 150 * 1024 * 1024
+MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 
 
 def _sha256_of_file(path: str) -> str:
@@ -252,43 +327,181 @@ def _package_url_trusted(package_url: str, update_url: str) -> Tuple[bool, str]:
       - **HTTPS only** — a plaintext package_url is MITM-able into RCE.
 
     Host policy, by configured update source (``UPDATE_CHECK_URL``):
-      - **GitHub source** (``owner/repo`` shorthand or a github.com/api.github.com
-        URL): package_url must be on a GitHub release host. For the shorthand
-        form the owner/repo must also appear in the package_url path, so a
-        tampered version.json cannot redirect to a *different* GitHub repo.
+      - **GitHub source** (``owner/repo`` shorthand, or a github.com /
+        api.github.com URL of a repository): package_url must be a release
+        download of that same repository,
+        ``https://github.com/<owner>/<repo>/releases/download/...``, so a
+        tampered version.json cannot point at another repository or host.
       - **Custom source**: package_url must share the update source's host — a
         custom version.json may only serve packages from its own origin.
 
     Returns ``(ok, reason)``; ``reason`` is empty on success.
     """
-    pkg = urlparse(package_url.strip())
+    if not isinstance(package_url, str):
+        return False, "package_url is not text"
+    try:
+        pkg = urlparse(package_url.strip())
+        pkg_port = pkg.port
+    except ValueError:
+        return False, "package_url is malformed"
     if pkg.scheme != "https":
         return False, f"package_url must use https (got '{pkg.scheme or 'no scheme'}')"
     pkg_host = (pkg.hostname or "").lower()
     if not pkg_host:
         return False, "package_url has no host"
+    if pkg.username or pkg.password:
+        return False, "package_url must not carry credentials"
+    if _has_dot_segments(pkg.path):
+        return False, "package_url path must not contain '.' or '..' segments"
 
     src = (update_url or "").strip()
-    if re.match(r"^[\w.-]+/[\w.-]+$", src):  # owner/repo shorthand
-        if pkg_host not in _GITHUB_RELEASE_HOSTS:
-            return False, f"package_url host '{pkg_host}' is not a GitHub release host"
-        owner_repo = src.lower()
-        if pkg_host in ("github.com", "www.github.com") and f"/{owner_repo}/" not in pkg.path.lower():
-            return False, f"package_url path does not belong to update repo '{owner_repo}'"
+    owner_repo, is_github = _github_repo_of(src)
+    if is_github:
+        if not owner_repo:
+            return False, "update source is a GitHub URL without a repository"
+        if pkg_host not in _GITHUB_HOSTS or pkg_port not in (None, 443):
+            return False, f"package_url host '{pkg_host}' is not github.com"
+        if not pkg.path.lower().startswith(f"/{owner_repo}/releases/download/"):
+            return False, f"package_url is not a release download of update repo '{owner_repo}'"
         return True, ""
 
-    src_host = (urlparse(src).hostname or "").lower()
-    if src_host.endswith("github.com"):
-        if pkg_host not in _GITHUB_RELEASE_HOSTS:
-            return False, f"package_url host '{pkg_host}' is not a GitHub release host"
-        return True, ""
-
-    # Fully custom source: package must come from the same origin as version.json.
-    if src_host and pkg_host != src_host:
+    # Fully custom source: package must come from the same origin (host and
+    # port, over HTTPS) as version.json.
+    ok, reason = _source_url_ok(src)
+    if not ok:
+        return False, reason
+    if _origin(pkg) != _origin(urlparse(src)):
         return False, (
-            f"package_url host '{pkg_host}' does not match update source host '{src_host}'"
+            f"package_url host '{pkg_host}' does not match update source host "
+            f"'{(urlparse(src).hostname or '').lower()}' (host and port must be the same)"
         )
     return True, ""
+
+
+def _origin(parsed) -> Tuple[str, int]:
+    """Host and effective port of an https URL."""
+    return (parsed.hostname or "").lower(), parsed.port or 443
+
+
+def _source_url_ok(url: str) -> Tuple[bool, str]:
+    """An update source (or redirect target) must be a plain HTTPS address:
+    no credentials, no backslashes or whitespace that parsers read differently."""
+    if not isinstance(url, str) or any(c in url for c in "\\ \t\r\n"):
+        return False, "update source address is malformed"
+    try:
+        parsed = urlparse(url)
+        parsed.port
+    except ValueError:
+        return False, "update source address is malformed"
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False, "update source must be an https address"
+    if parsed.username or parsed.password:
+        return False, "update source must not carry credentials"
+    return True, ""
+
+
+def _same_origin(url: str, source_url: str) -> Tuple[bool, str]:
+    """Whether a redirect stays on the source's own host and port over HTTPS."""
+    ok, reason = _source_url_ok(url)
+    if not ok:
+        return False, reason
+    if _origin(urlparse(url)) != _origin(urlparse(source_url)):
+        return False, f"redirect to '{(urlparse(url).hostname or '').lower()}', outside the update source host"
+    return True, ""
+
+
+def _has_dot_segments(path: str) -> bool:
+    """'.'/'..' segments (also percent-encoded or with backslashes) would let a
+    path that starts with the repository resolve to another one."""
+    decoded = path.lower().replace("%2e", ".").replace("%2f", "/").replace("%5c", "/").replace("\\", "/")
+    return any(seg in (".", "..") for seg in decoded.split("/"))
+
+
+def _github_repo_of(update_url: str) -> Tuple[str, bool]:
+    """``(owner/repo in lower case, is_github)`` for an update source.
+
+    ``is_github`` is True for the ``owner/repo`` shorthand and for plain HTTPS
+    github.com / api.github.com URLs (exact host, no port or credentials);
+    ``owner/repo`` is empty when such a URL names no repository.
+    """
+    if re.match(r"^[\w.-]+/[\w.-]+$", update_url):
+        return update_url.lower(), True
+    if not _source_url_ok(update_url)[0]:
+        return "", False
+    parsed = urlparse(update_url)
+    host = (parsed.hostname or "").lower()
+    if host not in _GITHUB_API_HOSTS or parsed.port not in (None, 443):
+        return "", False
+    parts = [p for p in parsed.path.lower().split("/") if p]
+    if host == "api.github.com":
+        parts = parts[1:] if parts[:1] == ["repos"] else []
+    if len(parts) >= 2 and all(re.match(r"^[\w.-]+$", p) and p not in (".", "..") for p in parts[:2]):
+        repo = parts[1][:-4] if parts[1].endswith(".git") and len(parts[1]) > 4 else parts[1]
+        return f"{parts[0]}/{repo}", True
+    return "", True
+
+
+def _download_hop_allowed(url: str, update_url: str) -> Tuple[bool, str]:
+    """Whether a redirect target may be followed while downloading a release file.
+
+    GitHub source: a release download of the same repository on github.com, or
+    one of GitHub's download hosts. Custom source: the source's own host and port.
+    """
+    ok, reason = _source_url_ok(url)
+    if not ok:
+        return False, f"redirect refused ({reason})"
+    hop = urlparse(url)
+    host = (hop.hostname or "").lower()
+    src = (update_url or "").strip()
+    owner_repo, is_github = _github_repo_of(src)
+    if is_github:
+        if hop.port not in (None, 443):
+            return False, "redirect carries a port"
+        if host in _GITHUB_HOSTS:
+            if (not owner_repo or _has_dot_segments(hop.path)
+                    or not hop.path.lower().startswith(f"/{owner_repo}/releases/download/")):
+                return False, "redirect to another repository or page on github.com"
+            return True, ""
+        if host not in _GITHUB_DOWNLOAD_HOSTS:
+            return False, f"redirect to '{host}', which is not a GitHub download host"
+        return True, ""
+    return _same_origin(url, src)
+
+
+def _get_checked(url: str, hop_allowed, **kwargs):
+    """GET that follows only the redirects ``hop_allowed(url)`` accepts.
+
+    Returns the final response; the caller closes it.
+    """
+    for _ in range(_MAX_PACKAGE_REDIRECTS + 1):
+        resp = requests.get(url, allow_redirects=False, **kwargs)
+        if resp.status_code not in (301, 302, 303, 307, 308):
+            return resp
+        location = resp.headers.get("Location", "")
+        resp.close()
+        if not location:
+            raise ValueError("download redirected without a location")
+        url = urljoin(url, location)
+        ok, reason = hop_allowed(url)
+        if not ok:
+            raise ValueError(f"download refused: {reason}")
+    raise ValueError(f"download redirected more than {_MAX_PACKAGE_REDIRECTS} times")
+
+
+def _download_package(package_url: str, update_url: str, dest) -> None:
+    """Stream the package into ``dest``, following only allowed redirects."""
+    resp = _get_checked(package_url, lambda u: _download_hop_allowed(u, update_url), timeout=300, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise ValueError(f"package download answered HTTP {resp.status_code}")
+        size = 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            size += len(chunk)
+            if size > MAX_PACKAGE_BYTES:
+                raise ValueError(f"package is larger than {MAX_PACKAGE_BYTES // (1024 * 1024)} MB")
+            dest.write(chunk)
+    finally:
+        resp.close()
 
 
 # ─── Safety helpers (prevent AutoUpdater from deploying a broken build) ──────
@@ -309,13 +522,14 @@ def _release_too_young(published_at: str, min_age_minutes: int) -> bool:
     """True if the release is younger than ``min_age_minutes``.
 
     Lets ops notice and delete a bad release before it auto-propagates.
+    A missing, unreadable or zone-less date counts as too young: the release
+    is not installed until its age can be established.
     """
-    if not published_at or min_age_minutes <= 0:
+    if min_age_minutes <= 0:
         return False
-    try:
-        pub = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-    except Exception:
-        return False
+    pub = _parse_release_time(published_at)
+    if pub is None:
+        return True
     age = (datetime.now(timezone.utc) - pub).total_seconds() / 60.0
     return age < min_age_minutes
 
@@ -434,6 +648,13 @@ for name in modules:
         sys.exit(1)
 """
 IMPORT_CHECK_TIMEOUT_SEC = 180
+# The only environment the import check passes on: nothing that carries a secret.
+# LD_LIBRARY_PATH: some Python builds need it to find their own libraries.
+_IMPORT_CHECK_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TZ", "LD_LIBRARY_PATH")
+
+
+def _import_check_env() -> Dict[str, str]:
+    return {k: os.environ[k] for k in _IMPORT_CHECK_ENV_KEYS if k in os.environ}
 
 
 def _package_modules(names: List[str], prefix: str) -> List[str]:
@@ -465,6 +686,8 @@ def check_package_imports(zip_path: str) -> Tuple[bool, str]:
                 target = os.path.realpath(os.path.join(work, name))
                 if not target.startswith(root + os.sep) and target != root:
                     return False, f"unsafe path in package: {name[:100]}"
+            if sum(item.file_size for item in zf.infolist()) > MAX_UNPACKED_BYTES:
+                return False, "package unpacks to more than the allowed size"
             zf.extractall(work)
         modules = _package_modules(names, prefix)
         if not modules:
@@ -474,6 +697,9 @@ def check_package_imports(zip_path: str) -> Tuple[bool, str]:
             # so only the package's own dependencies count (as for the app on 3.13+).
             [sys.executable, "-I", "-S", "-c", _IMPORT_CHECK_SCRIPT, os.path.join(work, prefix), json.dumps(modules)],
             cwd=work, capture_output=True, text=True, timeout=IMPORT_CHECK_TIMEOUT_SEC,
+            # None of this app's settings: the Device Key, storage connection
+            # strings and the managed identity endpoint stay out of the new code.
+            env=_import_check_env(),
         )
         if proc.returncode != 0:
             try:
@@ -503,8 +729,8 @@ ONEDEPLOY_API_VERSION = "2024-04-01"
 UPDATE_STATE_BLOB = "update-state.json"
 
 
-def _stage_verified_package(zip_path: str, version: str, sha256: str) -> str:
-    """Upload the verified zip and return a read-only HTTPS link to it."""
+def _stage_verified_package(package: bytes, version: str, sha256: str) -> str:
+    """Upload the verified package bytes and return a read-only HTTPS link to them."""
     from azure.core.exceptions import ResourceExistsError
     from azure.storage.blob import BlobSasPermissions, generate_blob_sas
     from shared.storage_clients import MODE_IDENTITY, runtime_blob_service, runtime_storage_mode
@@ -520,8 +746,7 @@ def _stage_verified_package(zip_path: str, version: str, sha256: str) -> str:
     # Flex Consumption documents this file name for OneDeploy packages.
     name = f"{(version or 'unknown').lstrip('v')}-{sha256[:16]}/released-package.zip"
     blob = container.get_blob_client(name)
-    with open(zip_path, "rb") as f:
-        blob.upload_blob(f, overwrite=True)
+    blob.upload_blob(package, overwrite=True)
     now = datetime.now(timezone.utc)
     expiry = now + timedelta(hours=PACKAGE_LINK_HOURS)
     sas_args = dict(account_name=service.account_name, container_name=PACKAGE_CONTAINER, blob_name=name,
@@ -596,6 +821,8 @@ def _update_in_progress(state: Dict) -> bool:
         submitted = datetime.fromisoformat(str(state.get("submitted_at", "")))
     except ValueError:
         return False
+    if submitted.tzinfo is None:
+        submitted = submitted.replace(tzinfo=timezone.utc)
     return datetime.now(timezone.utc) - submitted < timedelta(minutes=UPDATE_IN_PROGRESS_MINUTES)
 
 
@@ -645,10 +872,16 @@ def deploy_update(package_url: str, expected_sha256: Optional[str] = None,
     so no remote build runs.
 
     Before anything is deployed the package passes four gates: (1) the URL must
-    be HTTPS and from a trusted host, (2) its SHA-256 must match the digest
-    published in ``version.json`` (a release without one is refused), (3)
-    the zip must be structurally valid, and (4) every function and shared module
-    must import with the package's own dependencies. Any failure refuses the deploy.
+    be HTTPS and a release download of the update repository (or the custom
+    source's own host and port), and every download redirect must stay in that
+    repository's releases or on GitHub's download hosts (or that host), (2) its
+    SHA-256 must match the digest published in ``version.json`` (a release
+    without one is refused), (3) the zip must be structurally valid, and (4)
+    every function and shared module must import with the package's own
+    dependencies, in a process that is not passed this app's settings (it is not
+    a sandbox: it runs as the same user). Nothing is downloaded while another
+    update is already in progress. The bytes that were hashed are the bytes
+    that are installed. Any failure refuses the deploy.
     """
     resource_group = os.environ.get(
         "RESOURCE_GROUP_NAME", os.environ.get("RESOURCE_GROUP", "s247-diag-logs-rg")
@@ -677,21 +910,35 @@ def deploy_update(package_url: str, expected_sha256: Optional[str] = None,
 
     tmp_path = None
     try:
+        # One update at a time, checked before anything is downloaded or run: no
+        # code of a new package runs while another install is under way. Checked
+        # again (and claimed atomically) just before the install. Two requests
+        # that start together can still both reach the import check; only one
+        # of them installs.
+        current, _etag, readable = _read_update_state_with_etag()
+        if not readable:
+            return {"success": False, "error": "could not read the update state; nothing was installed"}
+        if _update_in_progress(current):
+            return {"success": False, "in_progress": True,
+                    "error": f"an update to {current['pending_version']} is already in progress"}
+
         # Download once — reused for the integrity check, structural validation
         # and the staged copy that is installed.
         logger.info(f"Downloading update from {package_url} ...")
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            resp = requests.get(package_url, timeout=300, stream=True)
-            resp.raise_for_status()
-            for chunk in resp.iter_content(chunk_size=8192):
-                tmp.write(chunk)
             tmp_path = tmp.name
+            _download_package(package_url, os.environ.get("UPDATE_CHECK_URL", ""), tmp)
         logger.info(f"Downloaded to {tmp_path}")
 
-        # ── Gate 2 (verify): the bytes must match the published digest.
+        # ── Gate 2 (verify): the bytes must match the published digest. The
+        # package is held in memory from here on: these exact bytes are what gets
+        # installed, whatever happens to the temporary file while the new code
+        # is being checked.
+        with open(tmp_path, "rb") as f:
+            package = f.read()
         if expected_sha256:
-            actual = _sha256_of_file(tmp_path)
-            if actual != expected_sha256.strip().lower():
+            actual = hashlib.sha256(package).hexdigest()
+            if actual != str(expected_sha256).strip().lower():
                 logger.error("Refusing to deploy — sha256 mismatch "
                              "(expected %s, got %s)", expected_sha256, actual)
                 return {"success": False,
@@ -732,7 +979,7 @@ def deploy_update(package_url: str, expected_sha256: Optional[str] = None,
 
         # Install our own copy of the verified bytes, not the release URL.
         staged_url = _stage_verified_package(
-            tmp_path, expected_version or "", expected_sha256 or _sha256_of_file(tmp_path))
+            package, expected_version or "", hashlib.sha256(package).hexdigest())
 
         credential = DefaultAzureCredential()
         token = credential.get_token("https://management.azure.com/.default")
@@ -910,9 +1157,17 @@ def check_and_apply_update(auto_apply: bool = False) -> Dict:
         published_at = remote_info.get("published_at", "")
         if _release_too_young(published_at, min_age):
             result["action"] = "release_too_young"
-            result["message"] = (
-                f"Release {remote_ver} is younger than {min_age}m — deferring"
-            )
+            if _parse_release_time(published_at) is None:
+                # GitHub releases always carry their dates; a custom update
+                # source's version.json must include published_at.
+                result["message"] = (
+                    f"Release {remote_ver} has no readable release date, so its age "
+                    f"cannot be checked — not installing"
+                )
+            else:
+                result["message"] = (
+                    f"Release {remote_ver} is younger than {min_age}m — deferring"
+                )
             result["published_at"] = published_at
             return result
 

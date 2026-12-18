@@ -359,9 +359,11 @@ Check these in order:
 
 2. **Is the remote release a pre-release?** On the `stable` channel (default), pre-releases are refused. Set `UPDATE_CHANNEL=prerelease` only on test environments.
 
-3. **Is the release too young?** `MIN_RELEASE_AGE_MINUTES` defaults to 60. Lower or set to `0` to pick up immediately.
+3. **Is the release too young?** `MIN_RELEASE_AGE_MINUTES` defaults to 60. Lower or set to `0` to pick up immediately. The age counts from the release's newest change (publication, or the upload of its `version.json` or package). A release whose date is missing or unreadable also waits (`release_too_young`, message "no readable release date"): GitHub releases always carry one, and a `version.json` on your own host must include `published_at` (ISO 8601 with a time zone).
 
-4. **Audit events:** Query App Insights / debug logs:
+4. **Is the update source in a supported form?** `owner/repo`, a Releases API URL (`https://api.github.com/repos/<owner>/<repo>/releases/latest`), or an HTTPS `version.json` on your own host with the package on the same host and port. A `version.json` URL on github.com is refused ("Could not fetch remote version info").
+
+5. **Audit events:** Query App Insights / debug logs:
    ```
    event == "auto_update_run" | order by timestamp desc | take 10
    ```

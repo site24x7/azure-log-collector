@@ -508,11 +508,16 @@ A scan is also queued when a worker starts after an installation (no scan yet), 
 │     (by -alpha/-beta suffix OR GitHub prerelease flag)                 │
 │  6. Compare semver: local VERSION vs remote                            │
 │  7. Release younger than MIN_RELEASE_AGE_MINUTES? → defer              │
-│  8. If install enabled: validate zip and package imports:              │
+│     (dates from GitHub, newest change counts; unknown date → defer)    │
+│  8. If install enabled (and no update in progress): package URL must   │
+│     be a file of that release; follow only redirects in the repo's     │
+│     releases or to GitHub download hosts; SHA-256 must match; then     │
+│     validate zip and package imports:                                  │
 │     ├─ zipfile integrity                                               │
 │     ├─ ast.parse app .py files (skip .python_packages)                 │
 │     ├─ json.loads every .json file                                     │
-│     └─ required files present                                          │
+│     ├─ required files present                                          │
+│     └─ imports, in a process without the app's settings                │
 │  9. Validation failed? → refuse to deploy (action=deploy_failed)       │
 │ 10. Stage verified copy, PUT ARM onedeploy (Managed Identity)            │
 │ 11. Function App restarts with new version                             │
