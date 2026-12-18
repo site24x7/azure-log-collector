@@ -42,6 +42,42 @@ review evidence for the matching candidate. CI continues to enforce regression,
 setup syntax, JSON and package/template VERSION pin checks. No stable release
 should be approved solely because these automated checks are green.
 
+## 1.2.3 validation (2026-12-18)
+
+Candidate: 1.2.3-beta2 (the 1.2.3 package code; since beta2 only the version, this report and
+documentation changed). Since 1.2.2 the code changes are the five new data centers, the lower
+Application Insights volume, the `X-Parsed-Logs` header (beta1) and the self-update hardening (beta2).
+
+Verified on Flex Consumption collectors (Linux, Python 3.13) in a test subscription:
+
+- Release workflow: 1005 tests and the package import check passed on Linux with Python 3.13. The
+  published `version.json` SHA-256 matches both packages, and the tagged template installs that package.
+- Fresh install from the published v1.2.3-beta2 template (deployment suffix, an include tag that
+  matches nothing, a placeholder Device Key): succeeded; 23 functions loaded; version 1.2.3-beta2;
+  0.2 GB log cap applied; the first scan saw 191 resources and configured none.
+- Repeat deployment of the same template over that collector: succeeded, same version. The collector
+  was then removed.
+- Upgrade with the new updater code: a collector running the beta2 code labelled as an older
+  version first deferred the release while it was younger than 60 minutes (age counted from the
+  release's files), then installed the real 1.2.3-beta2 from GitHub: download through GitHub's
+  redirect, SHA-256, import check without the app's settings, install of the checked bytes,
+  confirmation in about 3 minutes. A second request during the install was refused as in progress.
+- Upgrade from the released stable 1.2.2 through its own updater, on a test collector and on a
+  collector that reports to production: installed and running within a minute.
+- Rollback: the released 1.2.2 package installed over the beta2 code; 1.2.2 started.
+- A `version.json` address on github.com as the update source was refused.
+- Real ingestion on 1.2.3-beta2 (production account, US): for 75 minutes after the update, an
+  upload was accepted every 2 minutes (about 7,000 to 8,000 records per 22-minute window), 0
+  dropped, 0 waiting, no Site24x7 errors.
+
+Not verified: an automatic (timer) install, which runs the same checks as the manual one; a fresh
+install with a real Device Key (registration and first collection from a new collector); the new
+data centers end to end; and that the records were searchable in AppLogs (the upload was accepted).
+
+Known issue (also in 1.2.2, not a regression): when an instance of the old version is still
+running just after the new version has confirmed an update, it clears the update record. The
+update is complete and the collector reports the new version; only the confirmation time is lost.
+
 ## 1.2.2 validation (2026-12-04)
 
 Since 1.2.2-beta1 only documentation changed and `setup/install.sh` was removed; the package code is

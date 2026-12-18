@@ -7,6 +7,11 @@ Release numbers follow [SemVer](https://semver.org/) — pre-releases use
 `-alphaN`, `-betaN`, `-rcN` suffixes. The in-app updater correctly orders
 `dev < alpha < beta < rc < final` for the same core version.
 
+## [1.2.3] — 2026-12-18
+
+The 1.2.3-beta1 and 1.2.3-beta2 changes (below), validated live (docs/release-validation.md):
+five more data centers, lower Application Insights volume, and the self-update hardening.
+
 ## [1.2.3-beta2] — 2026-12-18
 
 Self-update hardening:

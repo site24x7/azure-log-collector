@@ -1,6 +1,6 @@
 # Site24x7 Azure Diagnostic Logs Collection — Architecture Document
 
-**Version:** 1.2.2
+**Version:** 1.2.3
 **Last Updated:** December 2026
 
 ---
@@ -1386,7 +1386,7 @@ open "https://s247-diag-func-XXXXXX.azurewebsites.net/api/dashboard?code=$FUNC_K
 | `CheckUpdate/__init__.py` | HTTP Function | Check/apply updates |
 | `requirements.txt` | Config | Python dependencies |
 | `host.json` | Config | Function App runtime settings |
-| `VERSION` | Config | Current version (1.2.2) |
+| `VERSION` | Config | Current version (1.2.3) |
 
 ---
 
